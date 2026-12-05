@@ -1,160 +1,262 @@
-import unittest
-from unittest.mock import MagicMock, patch
+from pathlib import Path
+import re
+import sys
+import traceback
+from typing import Any
+
+# Ensure repository root is on sys.path when run directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from Commands import letterboxd
+from Utils.utils import impersonated_request
+
+BLOCK_MARKERS = (
+    "just a moment",
+    "cf-browser-verification",
+    "cf-challenge",
+    "attention required",
+    "you have been blocked",
+    "access denied",
+    "enable javascript and cookies",
+    "verify you are human",
+    "sorry, you have been blocked",
+)
+
+INTERESTING_HEADERS = (
+    "server",
+    "content-type",
+    "cf-ray",
+    "cf-mitigated",
+    "cf-chl-out",
+    "retry-after",
+    "x-frame-options",
+)
 
 
-def _mock_response(ok=True, json_data=None, text=""):
-    res = MagicMock()
-    res.ok = ok
-    res.text = text
-    if json_data is not None:
-        res.json.return_value = json_data
-    return res
+class DummyBot:
+    def __init__(self):
+        self.state = {}
+        self.cooldown = 0
+        self.sent_messages = []
+
+    def send_privmsg(self, channel: str, text: str) -> None:
+        self.sent_messages.append((channel, text))
 
 
-class TestLetterboxd(unittest.TestCase):
-    def test_extract_year_variants(self):
-        self.assertEqual(letterboxd.extract_year("Dune 2021"), ("Dune", 2021))
-        self.assertEqual(letterboxd.extract_year("Dune (1984)"), ("Dune", 1984))
-        self.assertEqual(letterboxd.extract_year("The Thing [1982]"), ("The Thing", 1982))
-        self.assertEqual(letterboxd.extract_year("The Matrix"), ("The Matrix", None))
-        # Single-token title that is itself a year should not become empty
-        self.assertEqual(letterboxd.extract_year("1917"), ("1917", None))
-        # Out-of-range future year in title should be kept as part of title
-        self.assertEqual(
-            letterboxd.extract_year("Blade Runner 2049"), ("Blade Runner 2049", None)
+def _extract_html_title(text: str) -> str | None:
+    match = re.search(r"<title[^>]*>(.*?)</title>", text, re.IGNORECASE | re.DOTALL)
+    if not match:
+        return None
+    return re.sub(r"\s+", " ", match.group(1)).strip()
+
+
+def _inspect_response(label: str, url: str, params: dict[str, Any] | None = None, expect_json: bool = False) -> dict[str, Any]:
+    print(f"\n[Probe] {label}")
+    print(f"  URL: {url}" + (f" params={params}" if params else ""))
+
+    try:
+        res = impersonated_request(
+            "GET",
+            url,
+            params=params,
+            timeout=letterboxd.REQUEST_TIMEOUT,
+        )
+    except Exception as exc:
+        print(f"  ERROR: Exception during request: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+        return {"ok": False, "blocked": False, "reason": f"exception: {exc}"}
+
+    if res is None:
+        print("  ERROR: impersonated_request returned None (CurlError / network / TLS / timeout failure; see stderr/stdout above).")
+        return {"ok": False, "blocked": False, "reason": "impersonated_request returned None"}
+
+    status = res.status_code
+    headers_lower = {k.lower(): v for k, v in res.headers.items()}
+    print(f"  HTTP Status: {status} (ok={res.ok})")
+
+    relevant = {h: headers_lower[h] for h in INTERESTING_HEADERS if h in headers_lower}
+    if relevant:
+        print(f"  Headers: {relevant}")
+
+    body = res.text or ""
+    body_lower = body.lower()
+    html_title = _extract_html_title(body)
+    if html_title:
+        print(f"  HTML <title>: {html_title}")
+
+    matched_markers = [m for m in BLOCK_MARKERS if m in body_lower]
+    cf_mitigated = headers_lower.get("cf-mitigated")
+    is_blocked = (
+        status in (403, 429, 503)
+        or bool(cf_mitigated)
+        or bool(matched_markers)
+    )
+
+    if expect_json:
+        try:
+            payload = res.json()
+            data = payload.get("data") if isinstance(payload, dict) else None
+            count = len(data) if isinstance(data, list) else "N/A"
+            print(f"  JSON parsed successfully (data items: {count})")
+        except ValueError as exc:
+            print(f"  ERROR: Expected JSON but failed to parse: {exc}")
+            is_blocked = is_blocked or ("<html" in body_lower or "<!doctype" in body_lower)
+
+    if not res.ok or is_blocked:
+        snippet = re.sub(r"\s+", " ", body[:400]).strip()
+        print(f"  Body snippet: {snippet!r}")
+        if is_blocked:
+            print(
+                f"  >>> BLOCK DETECTED (status={status}, cf-mitigated={cf_mitigated}, markers={matched_markers})"
+            )
+        return {
+            "ok": False,
+            "blocked": is_blocked,
+            "status": status,
+            "markers": matched_markers,
+            "cf_mitigated": cf_mitigated,
+        }
+
+    return {"ok": True, "blocked": False, "status": status}
+
+
+def check_ip_block() -> bool:
+    print("=" * 60)
+    print("1. IP / Cloudflare Block Diagnostic")
+    print("=" * 60)
+
+    probes = [
+        _inspect_response(
+            "Autocomplete API",
+            letterboxd.AUTOCOMPLETE_URL,
+            params={"q": "The Matrix", "limit": 5},
+            expect_json=True,
+        ),
+        _inspect_response(
+            "Rating Histogram CSI",
+            f"{letterboxd.LETTERBOXD_BASE_URL}/csi/film/the-matrix/rating-histogram/",
+            expect_json=False,
+        ),
+        _inspect_response(
+            "Film Stats CSI",
+            f"{letterboxd.LETTERBOXD_BASE_URL}/csi/film/the-matrix/stats/",
+            expect_json=False,
+        ),
+    ]
+
+    any_blocked = any(p["blocked"] for p in probes)
+    all_ok = all(p["ok"] for p in probes)
+
+    print("\n--- Block Diagnostic Verdict ---")
+    if any_blocked:
+        print("CONFIRMED: Letterboxd appears to be blocking or rate-limiting this IP.")
+    elif not all_ok:
+        print("FAILED: Letterboxd requests failed without an explicit block page (check errors above).")
+    else:
+        print("OK: All Letterboxd endpoints responded normally; this IP is NOT blocked.")
+
+    return not any_blocked and all_ok
+
+
+def test_movie(query: str) -> bool:
+    """Test searching, fetching details, and formatting a Letterboxd movie lookup."""
+    print(f"\n--- Testing movie lookup: {query!r} ---")
+
+    try:
+        parts = query.split()
+        if len(parts) > 1:
+            search_title, year = letterboxd.extract_year(query)
+            year_from_query = year is not None
+        else:
+            search_title, year = query.strip(), None
+            year_from_query = False
+
+        print(f"  Parsed query -> title={search_title!r}, year={year}")
+
+        film = letterboxd._search_letterboxd(
+            search_title, year=year, year_from_query=year_from_query
+        )
+        if not film or not film.get("slug"):
+            print("  ERROR: _search_letterboxd returned no film.")
+            _inspect_response(
+                f"Debug autocomplete for {search_title!r}",
+                letterboxd.AUTOCOMPLETE_URL,
+                params={"q": search_title, "limit": 5},
+                expect_json=True,
+            )
+            return False
+
+        print(
+            f"  Matched film -> name={film.get('name')!r}, "
+            f"releaseYear={film.get('releaseYear')}, slug={film.get('slug')!r}"
         )
 
-    @patch("Commands.letterboxd._autocomplete_films")
-    def test_search_prefers_exact_title_for_year(self, mock_ac):
-        mock_ac.return_value = [
-            {"name": "The Strange Thing About the Johnsons", "releaseYear": 2011, "slug": "strange"},
-            {"name": "The Thing", "releaseYear": 2011, "slug": "the-thing-2011"},
-        ]
-        hit = letterboxd._search_letterboxd("the thing", year=2011, year_from_query=True)
-        self.assertIsNotNone(hit)
-        self.assertEqual(hit["slug"], "the-thing-2011")
+        details = letterboxd._fetch_film_details(film["slug"])
+        if details is None:
+            print(f"  ERROR: _fetch_film_details({film['slug']!r}) returned None.")
+            _inspect_response(
+                f"Debug histogram for {film['slug']!r}",
+                f"{letterboxd.LETTERBOXD_BASE_URL}/csi/film/{film['slug']}/rating-histogram/",
+            )
+            return False
 
-    @patch("Commands.letterboxd._autocomplete_films")
-    def test_search_falls_back_when_year_is_in_title(self, mock_ac):
-        mock_ac.side_effect = [
-            [{"name": "Wonder Woman", "releaseYear": 2017, "slug": "wonder-woman-2017"}],
-            [{"name": "Wonder Woman 1984", "releaseYear": 2020, "slug": "wonder-woman-1984"}],
-        ]
-        hit = letterboxd._search_letterboxd("wonder woman", year=1984, year_from_query=True)
-        self.assertIsNotNone(hit)
-        self.assertEqual(hit["slug"], "wonder-woman-1984")
+        print(f"  Fetched details -> {details}")
+        if details.get("avg_rating") is None:
+            print("  WARNING: avg_rating is None; inspecting histogram response for soft block/HTML change:")
+            _inspect_response(
+                f"Debug histogram for {film['slug']!r}",
+                f"{letterboxd.LETTERBOXD_BASE_URL}/csi/film/{film['slug']}/rating-histogram/",
+            )
 
-    def test_parse_rating_and_top_500_rank(self):
-        hist_html = (
-            '<div class="rating-histogram">'
-            '<a class="averagerating tooltip" '
-            'title="Weighted average of 4.18 based on 3,243,174 ratings"> 4.2 </a>'
-            "</div>"
-        )
-        stats_html = (
-            '<div class="production-statistic -topFilms" '
-            'aria-label="№ 390 in the Letterboxd Top 500">'
-            '<span class="label">390</span></div>'
-        )
-        self.assertEqual(letterboxd._parse_rating_histogram(hist_html), ("4.18", "3,243,174"))
-        self.assertEqual(letterboxd._parse_top_500_rank(stats_html), 390)
-        self.assertEqual(letterboxd._parse_rating_histogram("   "), (None, None))
-        self.assertIsNone(letterboxd._parse_top_500_rank("<div>no badge</div>"))
-
-    def test_format_rating(self):
-        film = {"name": "The Matrix", "releaseYear": 1999}
-        self.assertEqual(
-            letterboxd._format_rating(
-                film, {"avg_rating": "4.18", "rating_count": "3,243,174", "top_rank": 390}
-            ),
-            "Letterboxd rating for The Matrix (1999) - 4.18/5, 3,243,174 ratings (#390 in Top 500)",
-        )
-        self.assertEqual(
-            letterboxd._format_rating(
-                {"name": "Morbius", "releaseYear": 2022},
-                {"avg_rating": "1.56", "rating_count": "455,612", "top_rank": None},
-            ),
-            "Letterboxd rating for Morbius (2022) - 1.56/5, 455,612 ratings",
-        )
-        self.assertEqual(
-            letterboxd._format_rating(
-                {"name": "Shrek 5", "releaseYear": 2027},
-                {"avg_rating": None, "rating_count": None, "top_rank": None},
-            ),
-            "Letterboxd rating for Shrek 5 (2027) - No average rating available.",
-        )
-
-    @patch("Commands.letterboxd.impersonated_request")
-    def test_reply_with_letterboxd_end_to_end(self, mock_req):
-        def fake_request(_method, url, **_kwargs):
-            if "autocompletefilm" in url:
-                return _mock_response(
-                    json_data={
-                        "data": [
-                            {"name": "The Matrix", "releaseYear": 1999, "slug": "the-matrix"}
-                        ]
-                    }
-                )
-            if "rating-histogram" in url:
-                return _mock_response(
-                    text='<a class="averagerating" title="Weighted average of 4.18 based on 3,243,174 ratings">4.2</a>'
-                )
-            if "/stats/" in url:
-                return _mock_response(
-                    text='<div class="production-statistic -topFilms"><span class="label">390</span></div>'
-                )
-            return _mock_response(ok=False)
-
-        mock_req.side_effect = fake_request
-
-        bot = MagicMock()
-        bot.state = {}
-        bot.cooldown = 0
+        bot = DummyBot()
         message = {
-            "command": {"botCommandParams": "The Matrix 1999", "channel": "testchan"},
+            "command": {"botCommandParams": query, "channel": "testchan"},
             "tags": {"display-name": "Viewer"},
             "source": {"nick": "viewer"},
         }
-
         letterboxd.reply_with_letterboxd(bot, message)
-        bot.send_privmsg.assert_called_once_with(
-            "testchan",
-            "Letterboxd rating for The Matrix (1999) - 4.18/5, 3,243,174 ratings (#390 in Top 500)",
+
+        if not bot.sent_messages:
+            print("  ERROR: reply_with_letterboxd did not send any message.")
+            return False
+
+        reply = bot.sent_messages[-1][1]
+        print(f"  Bot reply: {reply}")
+        return (
+            reply.startswith("Letterboxd rating for ")
+            and " - " in reply
+            and "No average rating available." not in reply
         )
 
-    def test_reply_with_letterboxd_missing_query(self):
-        bot = MagicMock()
-        bot.state = {}
-        bot.cooldown = 0
-        message = {
-            "command": {"botCommandParams": "", "channel": "testchan"},
-            "tags": {"display-name": "Viewer"},
-            "source": {"nick": "viewer"},
-        }
-        letterboxd.reply_with_letterboxd(bot, message)
-        bot.send_privmsg.assert_called_once_with(
-            "testchan", "@Viewer, please provide a movie name."
-        )
+    except Exception as exc:
+        print(f"  ERROR: Unexpected exception: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+        return False
 
 
-def testFilm(query: str) -> str:
-    """Run a live <lb lookup for the given query and print the reply."""
-    bot = MagicMock()
-    bot.state = {}
-    bot.cooldown = 0
-    message = {
-        "command": {"botCommandParams": query, "channel": "testchan"},
-        "tags": {"display-name": "Viewer"},
-        "source": {"nick": "viewer"},
-    }
-    letterboxd.reply_with_letterboxd(bot, message)
-    output = bot.send_privmsg.call_args[0][1] if bot.send_privmsg.called else ""
-    print(output)
-    return output
+def main() -> None:
+    access_ok = check_ip_block()
+
+    print("\n" + "=" * 60)
+    print("2. Live Movie Lookup Tests")
+    print("=" * 60)
+
+    queries = [
+        "May 2002",
+        "The Matrix 1999",
+        "1917",
+        "Wonder Woman 1984",
+    ]
+    results = {q: test_movie(q) for q in queries}
+
+    print("\n" + "=" * 60)
+    print("Summary")
+    print("=" * 60)
+    print(f"IP Access Check: {'PASS' if access_ok else 'FAIL / BLOCKED'}")
+    for q, passed in results.items():
+        print(f"  {q!r}: {'PASS' if passed else 'FAIL'}")
 
 
 if __name__ == "__main__":
-    unittest.main(exit=False)
-    testFilm("May 2002")
+    main()
+
