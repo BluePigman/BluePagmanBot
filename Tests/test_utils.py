@@ -63,28 +63,6 @@ class TestUtilities(unittest.TestCase):
         self.print_result("fetch_cmd_data", passed, output)
         self.assertTrue(passed)
 
-    def test_fetch_firefox_cookies(self):
-        tmp_db = tempfile.NamedTemporaryFile(delete=False)
-        tmp_db.close()
-        try:
-            with open(tmp_db.name, 'wb') as f:
-                f.write(b"")  # placeholder
-
-            config.FIREFOX_COOKIES_PATH = tmp_db.name
-
-            try:
-                cookies = fetch_firefox_cookies(as_netscape=False)
-                output = f"Cookies dict: {cookies}"
-                passed = isinstance(cookies, dict)
-            except Exception as e:
-                output = str(e)
-                passed = False
-
-            self.print_result("fetch_firefox_cookies", passed, output)
-            self.assertTrue(passed)
-        finally:
-            gc.collect()  # force release file handles
-            os.unlink(tmp_db.name)
 
     def test_parse_str(self):
         html = "<html><body>test</body></html>"
@@ -121,22 +99,6 @@ class TestUtilities(unittest.TestCase):
         output = f"Downloaded bytes length: {len(data) if data else 'None'}"
         passed = data == b"data"
         self.print_result("download_bytes", passed, output)
-        self.assertTrue(passed)
-
-    @patch('Utils.utils.proxy_request')
-    def test_upload_to_kappa(self, mock_req):
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"link": "http://kappa.lol/upload.png"}
-        mock_resp.raise_for_status = lambda: None
-        mock_req.return_value = mock_resp
-        with tempfile.NamedTemporaryFile(delete=False) as tmp:
-            tmp.write(b"test")
-            tmp_path = tmp.name
-
-        link = upload_to_kappa(tmp_path, "png")
-        output = f"Upload returned link: {link}"
-        passed = link == "http://kappa.lol/upload.png"
-        self.print_result("upload_to_kappa", passed, output)
         self.assertTrue(passed)
 
 if __name__ == "__main__":

@@ -7,8 +7,8 @@ from Classes.chess_game import ChessManager
 from pymongo.mongo_client import MongoClient
 from Commands import (bot_info, date, groq_command, help_ascii, ping, help_chess, source_code, play_chess, ro, r960, help_ro, pyramid, slow_pyramid,
                       news, help_news, daily, roulette, balance, leaderboard, help, shop, timeout, trophies, gemini,
-                      ascii, reloadglobals, reloadchannel, sparlerlink, suggest, poker, rm, olympics, summarize, describe, rottentomatoes, remind, eight_ball,
-                      guessgame, x, genius, generate_image, rrc, gemini3, nba, truth, grok_command, football)
+                      ascii, reloadglobals, reloadchannel, sparlerlink, suggest, rm, olympics, summarize, describe, rottentomatoes, remind, eight_ball,
+                      guessgame, genius, generate_image, rrc, gemini3, nba, truth, grok_command, football)
 
 class Bot:
 
@@ -72,7 +72,6 @@ class Bot:
             'reload_channel': reloadchannel.reload_channel,
             'sparlerlink': sparlerlink.reply_with_sparlerlink,
             'suggest': suggest.reply_with_suggest,
-            'poker': poker.reply_with_poker,
             'rm': rm.reply_with_rm,
             'olympics': olympics.reply_with_olympics,
             'summarize': summarize.reply_with_summarize,
@@ -82,7 +81,6 @@ class Bot:
             '8ball': eight_ball.reply_with_eight_ball,
             'guess': guessgame.reply_with_guess,
             'groq': groq_command.reply_with_groq,
-            'x': x.reply_with_x,
             'commands': help.list_commands,
             'genius': genius.reply_with_genius,
             'generate': generate_image.reply_with_generate,
