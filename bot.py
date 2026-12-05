@@ -8,7 +8,7 @@ from pymongo.mongo_client import MongoClient
 from Commands import (bot_info, date, groq_command, help_ascii, ping, help_chess, source_code, play_chess, ro, r960, help_ro, pyramid, slow_pyramid,
                       news, help_news, daily, roulette, balance, leaderboard, help, shop, timeout, trophies, gemini,
                       ascii, reloadglobals, reloadchannel, sparlerlink, suggest, rm, olympics, summarize, describe, rottentomatoes, remind, eight_ball,
-                      guessgame, genius, generate_image, rrc, gemini3, nba, truth, grok_command, football)
+                      guessgame, genius, generate_image, rrc, gemini3, nba, truth, grok_command, football, letterboxd)
 
 class Bot:
 
@@ -89,7 +89,8 @@ class Bot:
             'nba': nba.reply_with_nba_scores,
             'football': football.reply_with_football_scores,
             'truth': truth.truthsocial,
-            'grok': grok_command.reply_with_grok
+            'grok': grok_command.reply_with_grok,
+            'lb': letterboxd.reply_with_letterboxd
         }
 
         # only bot owner can use these commands

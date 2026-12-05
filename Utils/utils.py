@@ -512,58 +512,6 @@ def resolve_redirect_url(url: str, timeout: int = 5) -> str | None:
             return None
 
 
-def fetch_firefox_cookies(domains: List[str] | None = None, as_netscape: bool = False) -> Union[str, Dict[str, str]]:
-    """
-    Fetch Firefox cookies for given domains. If no domains are provided, returns all cookies.
-
-    Args:
-    domains (List[str]): Domains to filter.
-    as_netscape (bool): Return Netscape-format file if True, else dict.
-
-    Returns:
-    Union[str, Dict[str, str]]: File path or cookie dict.
-    
-    Raises:
-    Exception: If FIREFOX_COOKIES_PATH is not set in config.
-    """
-    db_path = getattr(config, 'FIREFOX_COOKIES_PATH', None)
-    if not db_path:
-        raise Exception("Firefox cookies path not set in config")
-
-    with sqlite3.connect(db_path) as conn:
-        cur = conn.cursor()
-
-        if domains:
-            where_clause = " OR ".join(["host LIKE ?" for _ in domains])
-            params = [f"%{d}%" for d in domains]
-        else:
-            where_clause = "1"
-            params = []
-
-        cur.execute(f"""
-            SELECT host, path, isSecure, expiry, name, value
-            FROM moz_cookies
-            WHERE {where_clause}
-        """, params)
-
-        rows = cur.fetchall()
-
-    if as_netscape:
-        with tempfile.NamedTemporaryFile(delete=False, mode="w", suffix=".txt") as tmp:
-            tmp.write("# Netscape HTTP Cookie File\n")
-            for host, path, is_sec, exp, name, val in rows:
-                tmp.write(
-                    f"{host}\t{'TRUE' if host.startswith('.') else 'FALSE'}\t"
-                    f"{path}\t{'TRUE' if is_sec else 'FALSE'}\t"
-                    f"{exp or 0}\t{name}\t{val}\n"
-                )
-            temp_path = tmp.name
-        return temp_path
-
-    cookie_dict = {name: val for _, _, _, _, name, val in rows}
-    return cookie_dict
-
-
 def parse_str(data: str, kind: str) -> Any:
     """
     Parse the input string as either JSON or HTML.
@@ -944,28 +892,33 @@ def format_time_ago(created_at: str) -> str:
 
 
 def impersonated_request(method: cffi_requests.HttpMethod, url: str,
-                         impersonate: cffi_requests.BrowserTypeLiteral = "chrome123",
+                         impersonate: cffi_requests.BrowserTypeLiteral = "chrome",
                          timeout: int = 30, **kwargs) -> \
         Optional[cffi_requests.Response]:
     """
-    Performs an HTTP request using curl_cffi to bypass advanced bot detection.
+    Performs an HTTP request using curl_cffi with browser TLS/HTTP2 impersonation.
 
-    This function impersonates the TLS/JA3 fingerprint of a real web browser
-    (e.g., "chrome123"), which can defeat security measures like Cloudflare's
-    "I'm under attack mode" or other systems that block standard automation tools.
+    This impersonates a real browser's TLS (JA3/JA4), HTTP/2 fingerprint, and
+    default headers (e.g., "chrome"), which helps avoid passive fingerprint-based
+    blocks that reject standard Python HTTP clients. It does not execute
+    JavaScript and will not solve interactive CAPTCHA or JS challenges.
+
+    Note: ``stream=True`` is not supported because the underlying Session closes
+    before the Response is returned.
 
     Args:
         method (HttpMethod): The HTTP method (e.g., 'GET', 'POST').
         url (str): The full URL to request.
-        impersonate (str): The browser version to impersonate.
-                           Defaults to "chrome123". Other examples: "safari17", "edge122".
+        impersonate (BrowserTypeLiteral): Browser profile to impersonate.
+            Defaults to "chrome" (latest supported Chrome profile).
+            Other examples: "firefox", "safari", "edge".
         timeout (int): The request timeout in seconds. Defaults to 30.
-        **kwargs: Additional keyword arguments passed directly to the
-                  requests call (e.g., headers, params, json, data).
+        **kwargs: Additional keyword arguments passed directly to
+            ``Session.request`` (e.g., headers, params, json, data).
 
     Returns:
         Optional[cffi_requests.Response]: The curl_cffi Response object on success,
-                                         or None if a CurlError or other exception occurs.
+            or None if a CurlError or other exception occurs.
     """
     try:
         with cffi_requests.Session() as s:
