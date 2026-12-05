@@ -7,8 +7,9 @@ from typing import Any
 # Ensure repository root is on sys.path when run directly
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import config
 from Commands import letterboxd
-from Utils.utils import impersonated_request
+from Utils.utils import impersonated_request, proxy_request
 
 BLOCK_MARKERS = (
     "just a moment",
@@ -50,17 +51,26 @@ def _extract_html_title(text: str) -> str | None:
     return re.sub(r"\s+", " ", match.group(1)).strip()
 
 
-def _inspect_response(label: str, url: str, params: dict[str, Any] | None = None, expect_json: bool = False) -> dict[str, Any]:
-    print(f"\n[Probe] {label}")
+def _inspect_response(
+    label: str,
+    url: str,
+    params: dict[str, Any] | None = None,
+    expect_json: bool = False,
+    use_proxy: bool = False,
+) -> dict[str, Any]:
+    mode = "config.PROXY (proxy_request)" if use_proxy else "Direct (impersonated_request)"
+    print(f"\n[Probe] {label} [{mode}]")
     print(f"  URL: {url}" + (f" params={params}" if params else ""))
 
     try:
-        res = impersonated_request(
-            "GET",
-            url,
-            params=params,
-            timeout=letterboxd.REQUEST_TIMEOUT,
-        )
+        request_kwargs: dict[str, Any] = {"timeout": letterboxd.REQUEST_TIMEOUT}
+        if params is not None:
+            request_kwargs["params"] = params
+
+        if use_proxy:
+            res = proxy_request("GET", url, **request_kwargs)
+        else:
+            res = impersonated_request("GET", url, **request_kwargs)
     except Exception as exc:
         print(f"  ERROR: Exception during request: {type(exc).__name__}: {exc}")
         traceback.print_exc()
@@ -120,42 +130,70 @@ def _inspect_response(label: str, url: str, params: dict[str, Any] | None = None
     return {"ok": True, "blocked": False, "status": status}
 
 
-def check_ip_block() -> bool:
+def check_ip_block() -> tuple[bool, bool | None]:
+    """Probe Letterboxd directly and via config.PROXY to confirm IP blocking and proxy health."""
     print("=" * 60)
-    print("1. IP / Cloudflare Block Diagnostic")
+    print("1. Letterboxd IP / Cloudflare Block Diagnostic")
     print("=" * 60)
 
-    probes = [
-        _inspect_response(
+    endpoints = [
+        (
             "Autocomplete API",
             letterboxd.AUTOCOMPLETE_URL,
-            params={"q": "The Matrix", "limit": 5},
-            expect_json=True,
+            {"q": "The Matrix", "limit": 5},
+            True,
         ),
-        _inspect_response(
+        (
             "Rating Histogram CSI",
             f"{letterboxd.LETTERBOXD_BASE_URL}/csi/film/the-matrix/rating-histogram/",
-            expect_json=False,
+            None,
+            False,
         ),
-        _inspect_response(
+        (
             "Film Stats CSI",
             f"{letterboxd.LETTERBOXD_BASE_URL}/csi/film/the-matrix/stats/",
-            expect_json=False,
+            None,
+            False,
         ),
     ]
 
-    any_blocked = any(p["blocked"] for p in probes)
-    all_ok = all(p["ok"] for p in probes)
+    direct_probes = [
+        _inspect_response(label, url, params=params, expect_json=expect_json, use_proxy=False)
+        for label, url, params, expect_json in endpoints
+    ]
+    direct_blocked = any(p["blocked"] for p in direct_probes)
+    direct_ok = all(p["ok"] for p in direct_probes)
 
-    print("\n--- Block Diagnostic Verdict ---")
-    if any_blocked:
-        print("CONFIRMED: Letterboxd appears to be blocking or rate-limiting this IP.")
-    elif not all_ok:
-        print("FAILED: Letterboxd requests failed without an explicit block page (check errors above).")
+    print("\n--- Direct IP Verdict ---")
+    if direct_blocked:
+        print("CONFIRMED: Letterboxd is blocking or rate-limiting this machine's direct IP.")
+    elif not direct_ok:
+        print("FAILED: Direct Letterboxd requests failed without an explicit block page (check errors above).")
     else:
-        print("OK: All Letterboxd endpoints responded normally; this IP is NOT blocked.")
+        print("OK: Direct requests responded normally; this machine's IP is NOT blocked.")
 
-    return not any_blocked and all_ok
+    has_proxy = bool(getattr(config, "PROXY", None))
+    proxy_ok: bool | None = None
+    if has_proxy:
+        proxy_probes = [
+            _inspect_response(label, url, params=params, expect_json=expect_json, use_proxy=True)
+            for label, url, params, expect_json in endpoints
+        ]
+        proxy_blocked = any(p["blocked"] for p in proxy_probes)
+        proxy_ok = all(p["ok"] for p in proxy_probes) and not proxy_blocked
+
+        print("\n--- config.PROXY Verdict ---")
+        if proxy_blocked:
+            print("BLOCKED: config.PROXY is also being blocked or challenged by Letterboxd.")
+        elif not proxy_ok:
+            print("FAILED: config.PROXY requests failed (check errors above).")
+        else:
+            print("OK: config.PROXY bypassed any IP block and returned valid Letterboxd responses.")
+    else:
+        print("\n--- config.PROXY Verdict ---")
+        print("SKIPPED: config.PROXY is not configured.")
+
+    return (not direct_blocked and direct_ok), proxy_ok
 
 
 def test_movie(query: str) -> bool:
@@ -173,6 +211,8 @@ def test_movie(query: str) -> bool:
 
         print(f"  Parsed query -> title={search_title!r}, year={year}")
 
+        use_proxy = bool(getattr(config, "PROXY", None))
+
         film = letterboxd._search_letterboxd(
             search_title, year=year, year_from_query=year_from_query
         )
@@ -183,6 +223,7 @@ def test_movie(query: str) -> bool:
                 letterboxd.AUTOCOMPLETE_URL,
                 params={"q": search_title, "limit": 5},
                 expect_json=True,
+                use_proxy=use_proxy,
             )
             return False
 
@@ -197,6 +238,7 @@ def test_movie(query: str) -> bool:
             _inspect_response(
                 f"Debug histogram for {film['slug']!r}",
                 f"{letterboxd.LETTERBOXD_BASE_URL}/csi/film/{film['slug']}/rating-histogram/",
+                use_proxy=use_proxy,
             )
             return False
 
@@ -206,6 +248,7 @@ def test_movie(query: str) -> bool:
             _inspect_response(
                 f"Debug histogram for {film['slug']!r}",
                 f"{letterboxd.LETTERBOXD_BASE_URL}/csi/film/{film['slug']}/rating-histogram/",
+                use_proxy=use_proxy,
             )
 
         bot = DummyBot()
@@ -235,7 +278,7 @@ def test_movie(query: str) -> bool:
 
 
 def main() -> None:
-    access_ok = check_ip_block()
+    direct_ok, proxy_ok = check_ip_block()
 
     print("\n" + "=" * 60)
     print("2. Live Movie Lookup Tests")
@@ -252,7 +295,11 @@ def main() -> None:
     print("\n" + "=" * 60)
     print("Summary")
     print("=" * 60)
-    print(f"IP Access Check: {'PASS' if access_ok else 'FAIL / BLOCKED'}")
+    print(f"Direct IP Check: {'PASS' if direct_ok else 'FAIL / BLOCKED'}")
+    if proxy_ok is None:
+        print("config.PROXY Check: SKIPPED (not configured)")
+    else:
+        print(f"config.PROXY Check: {'PASS' if proxy_ok else 'FAIL / BLOCKED'}")
     for q, passed in results.items():
         print(f"  {q!r}: {'PASS' if passed else 'FAIL'}")
 

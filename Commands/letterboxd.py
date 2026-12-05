@@ -4,12 +4,15 @@ import re
 from typing import Any, Optional
 
 from bs4 import BeautifulSoup
+import requests
 
+import config
 from Utils.utils import (
     check_cooldown,
     fetch_cmd_data,
     impersonated_request,
     log_err,
+    proxy_request,
 )
 
 LETTERBOXD_BASE_URL = "https://letterboxd.com"
@@ -40,12 +43,27 @@ def extract_year(query: str) -> tuple[str, Optional[int]]:
     return cleaned, year
 
 
+def _request_letterboxd(
+    url: str, params: Optional[dict[str, Any]] = None
+) -> Any:
+    request_kwargs: dict[str, Any] = {"timeout": REQUEST_TIMEOUT}
+    if params is not None:
+        request_kwargs["params"] = params
+
+    if getattr(config, "PROXY", None):
+        try:
+            return proxy_request("GET", url, **request_kwargs)
+        except requests.RequestException as e:
+            log_err(e)
+            return None
+
+    return impersonated_request("GET", url, **request_kwargs)
+
+
 def _autocomplete_films(query: str, limit: int = 25) -> list[dict[str, Any]]:
-    res = impersonated_request(
-        "GET",
+    res = _request_letterboxd(
         AUTOCOMPLETE_URL,
         params={"q": query, "limit": limit},
-        timeout=REQUEST_TIMEOUT,
     )
     if not res or not res.ok:
         return []
@@ -157,12 +175,8 @@ def _fetch_film_details(slug: str) -> Optional[dict[str, Any]]:
     stats_url = f"{LETTERBOXD_BASE_URL}/csi/film/{slug}/stats/"
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        rating_future = executor.submit(
-            impersonated_request, "GET", rating_url, timeout=REQUEST_TIMEOUT
-        )
-        stats_future = executor.submit(
-            impersonated_request, "GET", stats_url, timeout=REQUEST_TIMEOUT
-        )
+        rating_future = executor.submit(_request_letterboxd, rating_url)
+        stats_future = executor.submit(_request_letterboxd, stats_url)
         rating_res = rating_future.result()
         stats_res = stats_future.result()
 
