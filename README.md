@@ -2,12 +2,10 @@
 A Twitch chatbot running in Python. 
 
 ##  Major Features:
-- Interact with Google Gemini to ask it questions, generate images, describe image and video links, and summarize Youtube videos.
+- Interact with Google Gemini to ask it questions, generate images, describe image/videos/documents, and summarize Youtube videos.
 - Generate Braille/ASCII art from emotes/image links.
 - Get a random news headline from Google News.
 - Play various games: Gambling with points, Guess the Emote
-- Show lyrics of a song from Genius.
-- Fetch a random post or comment from a subreddit on Reddit.
 - Play a chess game through sending messages, with a dynamically updated PGN of the ongoing game.
 - Get a random chess opening name, can add specific keywords, and/or indicate the side.
 
