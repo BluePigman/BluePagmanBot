@@ -11,7 +11,7 @@ MODEL_NAME = "gemini-decision-2"
 
 MAX_OPTIONS = 10
 MAX_LABEL_LEN = 40
-DEFAULT_LEVELS = ["Low", "Medium", "High"]
+DEFAULT_LEVELS = ["Very Low", "Low", "Medium", "High", "Very High"]
 TOSS_UP_RANGE = (0.40, 0.60)
 DIVIDER = "; "
 
