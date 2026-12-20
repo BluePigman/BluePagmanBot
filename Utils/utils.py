@@ -775,6 +775,47 @@ def gemini_generate_image(prompt: str, input_images_b64: list[str] | None = None
         log_err(e)
         return None, False
 
+def decisions_generate(
+    input_text: str,
+    questions: dict,
+    model_name: str = "gemini-decision-2",
+) -> dict | None:
+    """
+    Query the Gemini Decisions API (single forward pass, no generated text).
+    Requires google-genai >= 3.2.0.
+    Args:
+        input_text: The text the questions are asked about.
+        questions: Dict of question_id -> question definition, e.g.
+            {
+                "yn": {"type": "noul", "instructions": "..."},
+                "pick": {"type": "choice", "instructions": "...", "criteria": {"key": "description"}},
+                "rate": {"type": "score", "instructions": "...", "criteria": ["Low", "Medium", "High"]},
+            }
+        model_name: The Decisions model to use.
+    Returns:
+        The answers mapping keyed by question id (each answer exposes noul / choice /
+        probabilities / score / confidence depending on type), or None on failure.
+    """
+    try:
+        client = genai.Client(
+            api_key=config.GOOGLE_API_KEY,
+            http_options={"api_version": "v1beta"},
+        )
+        if not hasattr(client, "decisions"):
+            raise RuntimeError(
+                "Installed google-genai SDK has no Decisions API support. "
+                "Run: pip install -U google-genai"
+            )
+        result = client.decisions.create(
+            model=model_name,
+            input=input_text,
+            questions=questions,
+        )
+        return result.answers
+    except Exception as e:
+        log_err(e)
+        return None
+
 
 def groq_generate(request: dict, client_opts: dict | None = None) -> str | None:
     """
