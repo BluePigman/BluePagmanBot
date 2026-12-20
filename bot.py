@@ -27,12 +27,6 @@ class Bot:
         self.last_msg_time = time.time()
         self.last_ping = time.time()
         self.chess_manager = ChessManager(self)
-        # poker params
-        self.pokerGameActive = False
-        self.pokerGamePending = False
-        self.pokerPlayers = {}  # username : userid
-        self.pokerGame = None
-        self.pokerTimer = None
         # guess game
         self.guessGameActive = False
         self.currentRound = 0
@@ -72,7 +66,7 @@ class Bot:
             'reload_channel': reloadchannel.reload_channel,
             'sparlerlink': sparlerlink.reply_with_sparlerlink,
             'suggest': suggest.reply_with_suggest,
-            'olympics': olympics.reply_with_olympics,
+          # 'olympics': olympics.reply_with_olympics,
             'summarize': summarize.reply_with_summarize,
             'describe': describe.reply_with_describe,
             'rt': rottentomatoes.reply_with_rottentomatoes,
@@ -96,7 +90,6 @@ class Bot:
             'echo': self.echo,
             'join_channel': self.join_channel,
             'leave_channel': self.part_channel,
-            'reset_poker': self.reset_poker,
             'delete': self.delete_emotes
         }
 
@@ -484,15 +477,6 @@ class Bot:
 
             self.send_privmsg(message['command']['channel'], "Success")
 
-    def reset_poker(self, message):
-        if message['tags']['display-name'] in self.pokerPlayers:
-            self.send_privmsg(
-                message['command']['channel'], "Poker game has been reset.")
-            self.pokerGameActive = False
-            self.pokerPlayers = {}
-            self.pokerGame = None
-            self.pokerTimer = None
-            time.sleep(0.9)
 
     def delete_emotes(self, message):
         if message['source']['nick'] == config.bot_owner and message['command']['botCommandParams']:
@@ -502,11 +486,6 @@ class Bot:
                 reloadglobals.delete_emotes_from_database(self, message)
 
     def reset_games(self):
-        self.pokerGameActive = False
-        self.pokerPlayers = {}
-        self.pokerGame = None
-        if self.pokerTimer:
-            self.pokerTimer.cancel()
         self.guessGameActive = False
         if self.guessGameRoundTimer:
             self.guessGameRoundTimer.cancel()
