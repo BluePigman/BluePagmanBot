@@ -159,12 +159,13 @@ def reply_with_decision(self, message):
         return
     mode = "all" if "all" in modes else (modes[0] if modes else "yn")
 
-    if not cmd.params:
+    parts = [p.strip() for p in (cmd.params or "").split("|") if p.strip()]
+
+    if not parts:
         m = f"{cmd.username}, Examples: " + DIVIDER.join(USAGE_EXAMPLES)
         send_chunks(self.send_privmsg, cmd.channel, m)
         return
 
-    parts = [p.strip() for p in cmd.params.split("|") if p.strip()]
     text = clean_str(cmd.params if mode == "yn" else parts[0])
     extras = parts[1:] if mode != "yn" else []
 
