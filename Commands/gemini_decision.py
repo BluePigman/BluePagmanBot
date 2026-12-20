@@ -81,7 +81,7 @@ def _label(name: str) -> str:
 
 def _conf(ans) -> str:
     c = _val(ans, "confidence")
-    return f"{DIVIDER}confidence {_pct(c)}" if c is not None else ""
+    return f"{DIVIDER}Confidence {_pct(c)}" if c is not None else ""
 
 
 # --- question builders ---
