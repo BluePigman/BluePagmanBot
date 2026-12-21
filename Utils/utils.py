@@ -68,6 +68,18 @@ def fetch_cmd_data(self, message: dict, split_params: bool = False, arg_types: d
       - args: dict — parsed arguments in -key value or -flag format according to arg_types
       - state: dict — cooldown state for the message's channel (nick -> timestamp)
       - cooldown: int — cooldown duration from self
+
+    arg_types maps an argument name (or a tuple of aliases) to a type. Parsed values are
+    stored under the first alias; arguments that are not present are omitted from args.
+    Supported types:
+      - bool: flag, `-key` -> True
+      - str: `-key some text` -> 'some text' (runs until the next ` -flag`)
+      - SingleWord: `-key word` -> 'word'
+      - int / float: `-key 5` -> 5 / `-key 1.5` -> 1.5
+      - list: `-key a, b, c` -> ['a', 'b', 'c'] (runs until the next ` -flag`, split on ',')
+      - (list, delimiter): same as list with a custom delimiter, e.g. (list, '|')
+        `-key a | b | c` -> ['a', 'b', 'c']. Items are stripped and blanks dropped,
+        so an empty list ([]) is possible and the key is still present in args.
     """
     raw = message['command']['botCommandParams']
     if isinstance(raw, str):
@@ -78,23 +90,31 @@ def fetch_cmd_data(self, message: dict, split_params: bool = False, arg_types: d
     args = {}
     if arg_types:
         remaining = raw
+        str_pattern = lambda k: re.compile(rf'(?:^|\s)-{re.escape(k)}\s+((?:(?! -\w).)+)', re.DOTALL)
         type_patterns = {
             bool: lambda k: re.compile(rf'(?:^|\s)-{re.escape(k)}\b'),
-            str: lambda k: re.compile(rf'(?:^|\s)-{re.escape(k)}\s+((?:(?! -\w).)+)', re.DOTALL),
+            str: str_pattern,
+            list: str_pattern,
             SingleWord: lambda k: re.compile(rf'(?:^|\s)-{re.escape(k)}\s+([^\s-]+)'),
             int: lambda k: re.compile(rf'(?:^|\s)-{re.escape(k)}\s+(-?\d+)\b'),
             float: lambda k: re.compile(rf'(?:^|\s)-{re.escape(k)}\s+(-?\d+(?:\.\d+)?)\b')
         }
 
         for key, typ in arg_types.items():
+            base, delim = typ if isinstance(typ, tuple) else (typ, ',')
             aliases = [key] if isinstance(key, str) else key
             for alias in aliases:
-                pattern = type_patterns[typ](alias)
+                pattern = type_patterns[base](alias)
                 match = pattern.search(remaining)
                 if not match:
                     continue
                 try:
-                    val = True if typ is bool else typ(match.group(1).strip())
+                    if base is bool:
+                        val = True
+                    elif base is list:
+                        val = [s.strip() for s in match.group(1).split(delim) if s.strip()]
+                    else:
+                        val = base(match.group(1).strip())
                     args[aliases[0]] = val
                     remaining = pattern.sub(' ', remaining, count=1)
                     break
